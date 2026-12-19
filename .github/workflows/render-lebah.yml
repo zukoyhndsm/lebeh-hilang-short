@@ -6,11 +6,20 @@ run-name: "Lebah ${{ inputs.mode }} | ${{ inputs.blocks }} blok"
 #   jadi tidak akan pernah ada render otomatis/berulang.
 # - Matrix dibatasi maksimum 8 job; tiap job jauh di bawah batas 6 jam; tidak ada loop tak terbatas.
 # - Artifact potongan disimpan 1 hari, hasil akhir 3 hari (hemat storage).
+#
+# CATATAN PERBAIKAN (19 Des 2026, setelah run #1 dan #2 gagal):
+#   Kedua run gagal di langkah "Render blok" dengan pesan
+#   TypeError: The "height" prop passed to `stitchFramesToVideo()` must be an integer,
+#   but is 2559.9359999999997.
+#   Penyebab: --scale=1.3333 membikin 1920 * 1.3333 = 2559.936 (bukan bilangan bulat),
+#   sedangkan Remotion wajib bilangan bulat saat menggabung frame jadi video.
+#   Perbaikan: SCALE = 1.3333333333333333 (= 2560/1920) -> 1080x1920 jadi 1440x2560 (bulat).
+#   Ditambah langkah "Cek skala" supaya kesalahan begini ketahuan dalam detik, bukan menit.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "probe = uji 4 frame/blok (ukur kecepatan) | full = render penuh 2029 frame"
+        description: "probe = uji cepat 8 frame/blok (ukur kecepatan) | full = render penuh 2029 frame"
         type: choice
         options:
           - probe
@@ -46,23 +55,27 @@ env:
   PAYLOAD_SHA: 54bf45043d6fe81ba5923b74f18cb4be71ff1b7af395e18a3d9c316ef8f16b82
   COMP: LebahShort
   TOTAL_FRAMES: "2029"
-  SCALE: "1.3333"
+  VIDEO_W: "1080"
+  VIDEO_H: "1920"
+  SCALE: "1.3333333333333333"
   GL: swangle
   CONC: "3"
 
 jobs:
   plan:
-    name: Bagi timeline jadi blok
+    name: Bagi timeline jadi blok + cek skala
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
     env:
       BLOCKS: ${{ inputs.blocks }}
-      PROBE_FRAMES: "${{ inputs.mode == 'probe' && 4 || 0 }}"
+      PROBE_FRAMES: "${{ inputs.mode == 'probe' && 8 || 0 }}"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: Cek skala (ukuran output wajib bilangan bulat)
+        run: python3 scripts/check-scale.py
       - id: gen
         name: Hitung rentang frame tiap blok
         run: |
@@ -106,24 +119,27 @@ jobs:
         run: npx remotion browser ensure --log=info
       - name: Render blok
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          LOG="render_${{ matrix.block }}.log"
           S=$(date +%s)
+          set +e
           npx remotion render src/index.ts "$COMP" "out/block_${{ matrix.block }}.mp4" \
             --frames=${{ matrix.from }}-${{ matrix.to }} \
             --codec=h264 --crf=18 --pixel-format=yuv420p \
             --scale="$SCALE" --concurrency="$CONC" --gl="$GL" \
-            --timeout=600000 --log=info
+            --timeout=600000 --log=info 2>&1 | tee "$LOG"
+          RC=${PIPESTATUS[0]}
+          set -e
           E=$(date +%s)
           W=$((E - S))
           N=$(( ${{ matrix.to }} - ${{ matrix.from }} + 1 ))
-          SF=$(python3 -c "print(round($W/$N,2))")
-          printf '{"block":"%s","from":%s,"to":%s,"frames":%s,"wall":%s,"s_per_frame":%s,"status":"ok"}\n' \
-            "${{ matrix.block }}" "${{ matrix.from }}" "${{ matrix.to }}" "$N" "$W" "$SF" \
-            > "measure_${{ matrix.block }}.json"
-          {
-            echo "### Blok ${{ matrix.block }}: $N frame, $W s, **$SF s/frame**"
-            echo "RESULT block=${{ matrix.block }} frames=$N wall=$W s_per_frame=$SF"
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::render blok ${{ matrix.block }} gagal (exit $RC)"
+            tail -n 30 "$LOG" || true
+            python3 scripts/write-measure.py "${{ matrix.block }}" "${{ matrix.from }}" "${{ matrix.to }}" "$N" "$W" gagal "$LOG"
+            exit 1
+          fi
+          python3 scripts/write-measure.py "${{ matrix.block }}" "${{ matrix.from }}" "${{ matrix.to }}" "$N" "$W" ok
       - name: Unggah potongan + hasil ukur
         if: always()
         uses: actions/upload-artifact@v6
@@ -132,6 +148,7 @@ jobs:
           path: |
             out/block_${{ matrix.block }}.mp4
             measure_${{ matrix.block }}.json
+            render_${{ matrix.block }}.log
           if-no-files-found: warn
           retention-days: 1
 
@@ -145,6 +162,7 @@ jobs:
       PAYLOAD_URL: ${{ inputs.payload_url }}
       MODE: ${{ inputs.mode }}
       IMPORT: ${{ inputs.import_source }}
+      BLOCKS: ${{ inputs.blocks }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -156,10 +174,22 @@ jobs:
           merge-multiple: true
       - name: Susun daftar concat (urut nomor blok)
         run: |
+          set -uo pipefail
+          mkdir -p blocks
           ls -la blocks || true
-          cd blocks
-          for f in $(ls block_*.mp4 2>/dev/null | sort -t_ -k2 -n); do echo "file '$PWD/$f'"; done > ../list.txt
-          cat ../list.txt || true
+          CNT=$(ls blocks/block_*.mp4 2>/dev/null | wc -l | tr -d ' ')
+          echo "potongan mp4 terunggah: $CNT dari ${{ inputs.blocks }} blok"
+          echo "### Potongan terunggah: $CNT dari ${{ inputs.blocks }} blok" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CNT" -lt 1 ]; then
+            echo "::error::tidak ada potongan blok yang terunggah (render blok gagal; lihat tabel di RESULT.md)"
+            exit 1
+          fi
+          for f in $(ls blocks/block_*.mp4 | sort -t_ -k2 -n); do echo "file '$f'"; done > list.txt
+          cat list.txt
+          if [ "$CNT" -lt "${{ inputs.blocks }}" ]; then
+            echo "::error::potongan tidak lengkap ($CNT dari ${{ inputs.blocks }} blok) - render penuh tidak dijalankan"
+            exit 1
+          fi
       - name: Ambil sumber (untuk VO)
         run: bash scripts/pull-payload.sh
       - name: Gabung + mux + verifikasi (mode full)
@@ -168,18 +198,20 @@ jobs:
           set -euo pipefail
           ffmpeg -y -f concat -safe 0 -i list.txt -c copy lebeh-2K-silent.mp4
           ffmpeg -y -i lebeh-2K-silent.mp4 -i voice/vo.mp3 -c:v copy -c:a aac -b:a 160k -shortest lebeh-2K.mp4
-          ffprobe -v error -select_streams v:0 -count_frames \
-            -show_entries stream=nb_read_frames,width,height,avg_frame_rate,codec_name \
+          ffprobe -v error -count_frames \
+            -show_entries stream=nb_read_frames,width,height,avg_frame_rate,codec_name,codec_type,duration \
             -show_entries format=duration -of json lebeh-2K.mp4 > verify.txt
           cat verify.txt
-          FR=$(python3 -c "import json;print(json.load(open('verify.txt'))['streams'][0]['nb_read_frames'])")
-          if [ "$FR" != "$TOTAL_FRAMES" ]; then echo "::error::jumlah frame $FR != $TOTAL_FRAMES"; exit 1; fi
+          python3 scripts/check-final.py
       - name: Unggah hasil akhir (artifact)
         if: inputs.mode == 'full'
         uses: actions/upload-artifact@v6
         with:
           name: lebeh-2K
-          path: lebeh-2K.mp4
+          path: |
+            lebeh-2K.mp4
+            verify.txt
+            RESULT.md
           if-no-files-found: error
           retention-days: 3
       - name: Unggah hasil ke link publik (filebin)
@@ -192,8 +224,10 @@ jobs:
           head -c 600 filebin.json || true
           echo
       - name: Tulis laporan RESULT.md
+        if: always()
         run: python3 scripts/write-result.py
       - name: Commit sumber (sekali saja) + RESULT.md
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

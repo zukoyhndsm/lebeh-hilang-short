@@ -10,7 +10,10 @@ Pipeline render untuk short **"Gimana kalau lebah hilang"** — 1440x2560 vertik
 |---|---|
 | `.github/workflows/render-lebah.yml` | workflow render (matrix 8 blok + job `finish` untuk gabung, mux, laporan) |
 | `scripts/plan-blocks.py` | pembagi timeline jadi blok frame |
+| `scripts/check-scale.py` | cek skala -> ukuran output wajib bilangan bulat |
 | `scripts/pull-payload.sh` | unduh + verifikasi sha256 + unzip paket sumber |
+| `scripts/write-measure.py` | tulis `measure_<blok>.json` per blok (angka kecepatan / pesan gagal) |
+| `scripts/check-final.py` | verifikasi hasil akhir: 2029 frame, 1440x2560, ada audio |
 | `scripts/write-result.py` | tulis `RESULT.md` dari hasil tiap blok |
 | `src/`, `public/`, `scripts/`, `package.json`, `tsconfig.json` | masuk lewat langkah import (sekali saja) |
 
@@ -20,7 +23,7 @@ Actions -> **Render Lebah 2K** -> **Run workflow**:
 
 | input | arti |
 |---|---|
-| `mode` | `probe` = uji 4 frame/blok (ukur kecepatan) · `full` = render penuh 2029 frame |
+| `mode` | `probe` = uji 8 frame/blok (ukur kecepatan) · `full` = render penuh 2029 frame |
 | `blocks` | jumlah job paralel (maks 8, default 8) |
 | `payload_url` | URL zip sumber (default sudah terisi) |
 | `import_source` | commit sumber ke repo (sekali saja) |
@@ -37,6 +40,17 @@ Urutan pakai:
 - Matrix dibatasi maks 8 job; tiap job ±20-40 menit, jauh di bawah batas 6 jam per job.
 - Artifact potongan disimpan 1 hari, hasil akhir 3 hari.
 - Repo publik: runner gratis. Tetap jalankan sesedikit mungkin.
+
+## Riwayat perbaikan
+
+- **19 Des 2026 (run #1 dan #2 gagal).** Semua blok gagal di langkah `Render blok`:
+  `TypeError: The "height" prop passed to stitchFramesToVideo() must be an integer,
+  but is 2559.9359999999997`. Penyebab: `--scale=1.3333` -> 1920 x 1.3333 = 2559.936 (bukan
+  bilangan bulat), padahal Remotion wajib bilangan bulat di tahap penggabungan frame.
+  Perbaikan: `SCALE=1.3333333333333333` (= 2560/1920) -> output tepat 1440x2560; ditambah langkah
+  `Cek skala` (gagal dalam detik, bukan menit) dan pesan error tiap blok disimpan ke
+  `measure_<blok>.json` + `RESULT.md` (job `finish` juga selalu menulis laporan).
+- Langkah `Susun daftar concat` sekarang gagal dengan pesan jelas kalau potongan blok tidak lengkap.
 
 ## Lisensi
 

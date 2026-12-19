@@ -8,3 +8,5 @@ verify.txt
 filebin.json
 *.zip
 *.mp4
+*.log
+measure_*.json

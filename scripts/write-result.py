@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tulis RESULT.md: ringkasan hasil render (per blok + kecepatan s/frame)."""
+"""Tulis RESULT.md: ringkasan hasil render (per blok, kecepatan, kegagalan)."""
 import datetime
 import glob
 import json
@@ -8,7 +8,8 @@ import os
 MODE = os.environ.get("MODE", "probe")
 PUBLIC_URL = "https://filebin.net/lebeh2kout/lebeh-2K.mp4"
 TOTAL = int(os.environ.get("TOTAL_FRAMES", "2029"))
-BLOCK_FRAMES = 254  # 2029 frame dibagi 8 blok
+BLOCKS = int(os.environ.get("BLOCKS", "8"))
+BLOCK_FRAMES = -(-TOTAL // BLOCKS)
 
 rows = []
 for p in sorted(glob.glob("blocks/measure_*.json")):
@@ -18,6 +19,7 @@ for p in sorted(glob.glob("blocks/measure_*.json")):
         rows.append({"block": os.path.basename(p), "status": "gagal baca: %s" % e})
 
 ok = [r for r in rows if r.get("status") == "ok"]
+bad = [r for r in rows if r.get("status") != "ok"]
 frames = sum(int(r["frames"]) for r in ok)
 wall = sum(int(r["wall"]) for r in ok)
 sf = round(wall / frames, 2) if frames else None
@@ -33,13 +35,28 @@ L.append("- blok selesai: %d dari %d" % (len(ok), len(rows)))
 if ok:
     L.append("- total frame terukur: %d, total wall: %d s" % (frames, wall))
     L.append("- **s/frame rata-rata: %s**" % sf)
-    L.append("- perkiraan: 1 blok (%d frame) ~%s menit; render penuh %d frame terbagi 8 job paralel ~%s menit + overhead" % (BLOCK_FRAMES, block_min, TOTAL, full_min))
+    L.append("- perkiraan: 1 blok (%d frame) ~%s menit; render penuh %d frame terbagi %d job paralel ~%s menit + overhead"
+             % (BLOCK_FRAMES, block_min, TOTAL, BLOCKS, full_min))
+if bad:
+    L.append("- **blok gagal: %d** (lihat bagian kesalahan di bawah)" % len(bad))
 L.append("")
 L.append("| blok | frame | wall (s) | s/frame | status |")
 L.append("|---|---|---|---|---|")
 for r in rows:
-    L.append("| %s | %s | %s | %s | %s |" % (r.get("block"), r.get("frames", "-"), r.get("wall", "-"), r.get("s_per_frame", "-"), r.get("status")))
+    L.append("| %s | %s | %s | %s | %s |" % (
+        r.get("block"), r.get("frames", "-"), r.get("wall", "-"),
+        r.get("s_per_frame", "-"), r.get("status")))
 L.append("")
+if bad:
+    L.append("## Kesalahan")
+    L.append("")
+    for r in bad:
+        L.append("**Blok %s** (%s):" % (r.get("block"), r.get("status")))
+        L.append("")
+        L.append("```")
+        L.append((r.get("error") or "(tidak ada pesan error tersimpan)")[:900])
+        L.append("```")
+        L.append("")
 if os.path.exists("verify.txt"):
     try:
         d = json.load(open("verify.txt"))
@@ -52,6 +69,7 @@ if os.path.exists("verify.txt"):
 if MODE == "full":
     L.append("- link publik hasil (unduh pakai header `Accept: application/octet-stream`): %s" % PUBLIC_URL)
 L.append("- artifact: `lebeh-2K` (disimpan 3 hari) / potongan `block-*` (1 hari)")
+L.append("- ukuran target: 1440x2560, 30 fps, %d frame (~67,6 s)" % TOTAL)
 L.append("")
 L.append("Workflow ini manual (`workflow_dispatch`): tidak ada schedule/cron, tidak ada trigger push.")
 
