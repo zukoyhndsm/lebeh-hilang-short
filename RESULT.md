@@ -1,7 +1,7 @@
 # Hasil render terakhir
 
 - mode: `full`
-- waktu (UTC): 2026-12-19 03:05
+- waktu (UTC): 2026-12-19 03:25
 - blok selesai: 8 dari 8
 - total frame terukur: 2029, total wall: 18983 s
 - **s/frame rata-rata: 9.36**
@@ -18,6 +18,7 @@
 | 6 | 254 | 1730 | 6.81 | ok |
 | 7 | 251 | 2538 | 10.11 | ok |
 
+- hasil akhir: frames=2029, 1440x2560, 30/1 fps, codec h264, durasi 67.633333 s
 - link publik hasil (unduh pakai header `Accept: application/octet-stream`): https://filebin.net/lebeh2kout/lebeh-2K.mp4
 - artifact: `lebeh-2K` (disimpan 3 hari) / potongan `block-*` (1 hari)
 - ukuran target: 1440x2560, 30 fps, 2029 frame (~67,6 s)

@@ -1,0 +1,17 @@
+{
+    "programs": [
+
+    ],
+    "stream_groups": [
+
+    ],
+    "streams": [
+        {
+            "codec_name": "mp3",
+            "duration": "67.709375"
+        }
+    ],
+    "format": {
+        "duration": "67.709375"
+    }
+}
