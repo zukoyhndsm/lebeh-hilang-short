@@ -22,6 +22,17 @@ run-name: "Lebah ${{ inputs.mode }} | ${{ inputs.blocks }} blok"
 #   Perbaikan: daftar potongan dicari dengan `find blocks -name 'block_*.mp4'` (cocok untuk
 #   kedua tata letak), plus input `artifact_run_id` supaya potongan dari run yang sudah sukses
 #   bisa dipakai ulang tanpa render ulang.
+#
+# CATATAN PERBAIKAN 3 (19 Des 2026, setelah Floyd menekan "Re-run failed jobs" dan gagal lagi):
+#   Re-run memakai berkas workflow dari commit run aslinya (e5e829b), jadi perbaikan 63a16a7 tidak
+#   ikut terpakai. Untuk memakai perbaikan terbaru HARUS dispatch baru ("Run workflow"), bukan re-run.
+#   Selain itu langkah mux dibuat lebih tahan: jumlah frame hasil gabung -c copy dicek dulu, kalau
+#   tidak pas otomatis di-encode ulang; dan voice/vo.mp3 dicek ada sebelum mux dengan pesan jelas.
+#
+# CATATAN PERBAIKAN 4 (19 Des 2026, "ffmpeg: command not found" exit 127 di langkah mux):
+#   Runner ubuntu-26.04 tidak menyertakan ffmpeg. Langkah baru "Pasang ffmpeg" memasangnya lebih dulu
+#   (apt 3x percobaan, lalu fallback build statis johnvansickle yang berisi ffmpeg + ffprobe),
+#   dan mengecek python3 ada. Hanya jalan saat mode=full.
 on:
   workflow_dispatch:
     inputs:
@@ -180,6 +191,45 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: Pasang ffmpeg + cek python3
+        if: inputs.mode == 'full'
+        run: |
+          set -uo pipefail
+          need=0
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            echo "ffmpeg sudah ada di runner: $(ffmpeg -version | head -1)"
+          else
+            need=1
+          fi
+          if [ "$need" = "1" ]; then
+            echo "ffmpeg belum ada - memasang lewat apt (runner ubuntu-26.04 tidak menyertakan ffmpeg)"
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get update -qq || true
+            for i in 1 2 3; do
+              if sudo apt-get install -y -qq ffmpeg; then break; fi
+              echo "percobaan apt ke-$i gagal, ulangi"
+              sleep 5
+            done
+          fi
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            echo "::warning::apt gagal - memakai build statis johnvansickle (ffmpeg + ffprobe)"
+            TMP=$(mktemp -d)
+            curl -sSL --retry 3 --max-time 600 \
+              -o "$TMP/ff.tar.xz" "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
+            tar -xJf "$TMP/ff.tar.xz" -C "$TMP"
+            BIN=$(find "$TMP" -maxdepth 2 -type f -name 'ffmpeg' | head -1)
+            if [ -z "$BIN" ]; then
+              echo "::error::ffmpeg tidak bisa dipasang (apt gagal dan unduhan statis gagal)"
+              exit 1
+            fi
+            sudo cp "$TMP/$(basename "$(dirname "$BIN")")/ffmpeg" /usr/local/bin/ffmpeg
+            sudo cp "$TMP/$(basename "$(dirname "$BIN")")/ffprobe" /usr/local/bin/ffprobe
+            sudo chmod +x /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+          fi
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+          python3 -c "import sys; print('python3', sys.version.split()[0])"
+
       - name: Ambil potongan tiap blok
         uses: actions/download-artifact@v7
         with:
@@ -213,8 +263,37 @@ jobs:
         if: inputs.mode == 'full'
         run: |
           set -euo pipefail
+          nframes() { ffprobe -v error -count_frames -select_streams v:0 \
+            -show_entries stream=nb_read_frames -of csv=p=0 "$1" | tr -d '\r\n'; }
+
+          echo "### VO" >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -s voice/vo.mp3 ]; then
+            echo "::error::voice/vo.mp3 tidak ada (paket sumber tidak ter-unzip dengan benar) - mux tidak mungkin jalan"
+            exit 1
+          fi
+          ffprobe -v error -show_entries stream=codec_name,duration -show_entries format=duration \
+            -of json voice/vo.mp3 > vo.txt 2>/dev/null || true
+          echo "vo.mp3: $(grep -o '"duration": "[^"]*"' vo.txt | head -1)" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "### Gabung" >> "$GITHUB_STEP_SUMMARY"
           ffmpeg -y -f concat -safe 0 -i list.txt -c copy lebeh-2K-silent.mp4
-          ffmpeg -y -i lebeh-2K-silent.mp4 -i voice/vo.mp3 -c:v copy -c:a aac -b:a 160k -shortest lebeh-2K.mp4
+          FR=$(nframes lebeh-2K-silent.mp4)
+          echo "gabung cepat (-c copy): $FR frame (harap $TOTAL_FRAMES)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FR" != "$TOTAL_FRAMES" ]; then
+            echo "::warning::jumlah frame hasil -c copy tidak pas ($FR != $TOTAL_FRAMES); encode ulang"
+            ffmpeg -y -f concat -safe 0 -i list.txt -c:v libx264 -preset medium -crf 18 \
+              -pix_fmt yuv420p -r 30 -an lebeh-2K-silent.mp4
+            FR=$(nframes lebeh-2K-silent.mp4)
+            echo "gabung setelah encode ulang: $FR frame" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$FR" != "$TOTAL_FRAMES" ]; then
+              echo "::error::jumlah frame hasil gabung $FR != $TOTAL_FRAMES"
+              exit 1
+            fi
+          fi
+
+          echo "### Mux" >> "$GITHUB_STEP_SUMMARY"
+          ffmpeg -y -i lebeh-2K-silent.mp4 -i voice/vo.mp3 -c:v copy -c:a aac -b:a 160k \
+            -shortest -movflags +faststart lebeh-2K.mp4
           ffprobe -v error -count_frames \
             -show_entries stream=nb_read_frames,width,height,avg_frame_rate,codec_name,codec_type,duration \
             -show_entries format=duration -of json lebeh-2K.mp4 > verify.txt

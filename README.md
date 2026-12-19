@@ -8,12 +8,12 @@ Pipeline render untuk short **"Gimana kalau lebah hilang"** — 1440x2560 vertik
 
 | path | isi |
 |---|---|
-| `.github/workflows/render-lebah.yml` | workflow render (matrix 8 blok + job `finish` untuk gabung, mux, laporan) |
+| `.github/workflows/render-lebah.yml` | workflow render (matrix 8 blok + job `finish` untuk gabung, mux, laporan; job `finish` memasang `ffmpeg` sendiri) |
 | `scripts/plan-blocks.py` | pembagi timeline jadi blok frame |
 | `scripts/check-scale.py` | cek skala -> ukuran output wajib bilangan bulat |
 | `scripts/pull-payload.sh` | unduh + verifikasi sha256 + unzip paket sumber |
 | `scripts/write-measure.py` | tulis `measure_<blok>.json` per blok (angka kecepatan / pesan gagal) |
-| `scripts/check-final.py` | verifikasi hasil akhir: 2029 frame, 1440x2560, ada audio |
+| `scripts/check-final.py` | verifikasi hasil akhir: 2029 frame, 1440x2560, ada audio + durasi audio tidak terpotong |
 | `scripts/write-result.py` | tulis `RESULT.md` dari hasil tiap blok |
 | `src/`, `public/`, `scripts/`, `package.json`, `tsconfig.json` | masuk lewat langkah import (sekali saja) |
 
@@ -48,8 +48,14 @@ Kalau run sebelumnya sudah selesai render semua blok tapi job `finish` gagal, po
 tersimpan ±24 jam dan bisa dipakai ulang:
 
 1. Ambil ID run-nya (Actions -> run itu -> URL memuat `/actions/runs/<ID>`).
-2. Run workflow lagi dengan `artifact_run_id = <ID>` (mis. `50426663757`), `mode=full`.
-   Job `render` dilewati, job `finish` mengunduh potongan dari run tersebut, lalu gabung + mux VO.
+2. **Klik `Run workflow` (dispatch BARU)** dengan `artifact_run_id = <ID>` (mis. `50426663757`),
+   `mode=full`. Job `render` dilewati, job `finish` mengunduh potongan dari run tersebut, lalu
+   gabung + mux VO.
+
+> **Jangan pakai `Re-run failed jobs`.** Kalau kamu menekan re-run, GitHub memakai berkas workflow
+> **dari commit run aslinya**, bukan dari `main` yang terbaru — jadi perbaikan yang di-push
+> setelahnya tidak ikut terpakai dan job-nya gagal lagi dengan error yang sama. Selalu tekan
+> `Run workflow` baru supaya versi terbaru yang jalan.
 
 ## Riwayat perbaikan
 
@@ -69,6 +75,21 @@ tersimpan ±24 jam dan bisa dipakai ulang:
 - `scripts/pull-payload.sh` sekarang menolak hasil unduhan yang bukan zip (host kadang menjawab
   halaman HTML) dan mencoba ulang sampai 6 kali sebelum menyerah.
 - Langkah `Susun daftar concat` gagal dengan pesan jelas kalau potongan blok tidak lengkap.
+- **19 Des 2026 (percobaan `Re-run failed jobs` gagal lagi).** Floyd menekan re-run; log-nya masih
+  memakai glob lama (`ls blocks/block_*.mp4`), jadi perbaikan `63a16a7` tidak terpakai dan
+  `finish` gagal lagi (`exit code 2`). Sejak itu README ini menegaskan: pakai `Run workflow` baru.
+- **19 Des 2026 (run baru: semua langkah sampai mux lulus, tapi gagal `ffmpeg: command not found`).**
+  8 potongan berhasil diunduh dari run lama (`CNT=8 dari 8 blok`), paket sumber terverifikasi
+  (`/tmp/payload.zip: OK`), lalu langkah mux mati dengan exit 127. Penyebab: runner `ubuntu-26.04`
+  ternyata **tidak menyertakan ffmpeg** (job `render` tidak butuh ffmpeg sistem karena Remotion
+  membawa binernya sendiri). Perbaikan: langkah baru **`Pasang ffmpeg + cek python3`** di job
+  `finish` (jalan saat `mode=full`): pakai ffmpeg bawaan kalau ada, kalau tidak pasang lewat apt
+  (3x percobaan), dan kalau apt tetap gagal pakai build statis johnvansickle (berisi `ffmpeg` +
+  `ffprobe`, di-`cp` ke `/usr/local/bin`). `python3` juga dicek.
+- **19 Des 2026 (langkah mux diperkuat).** Langkah `Gabung + mux + verifikasi` sekarang:
+  (1) menolak jalan kalau `voice/vo.mp3` tidak ada (pesan jelas), (2) mengecek jumlah frame hasil
+  `-c copy` dan otomatis encode ulang kalau tidak pas (fallback), (3) mengecek durasi audio hasil
+  mux tidak jauh lebih pendek dari video, supaya VO terpotong ketahuan sebelum diumumkan sukses.
 
 ## Lisensi
 

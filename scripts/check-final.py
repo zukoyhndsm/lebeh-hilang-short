@@ -35,7 +35,18 @@ else:
 if not audio:
     problems.append("tidak ada track audio (VO tidak masuk ke hasil mux)")
 else:
-    print("audio: %s, durasi %s s" % (audio[0].get("codec_name"), audio[0].get("duration")))
+    # 19 Des 2026: cek durasi audio vs video, bukan cuma "ada audio" - biar VO terpotong ketahuan.
+    try:
+        adur = float(audio[0].get("duration") or 0)
+    except (TypeError, ValueError):
+        adur = 0.0
+    try:
+        vdur = float(video[0].get("duration") or 0) if video else 0.0
+    except (TypeError, ValueError):
+        vdur = 0.0
+    print("audio: %s, durasi %.3f s (video %.3f s)" % (audio[0].get("codec_name"), adur, vdur))
+    if vdur and adur < vdur - 1.0:
+        problems.append("durasi audio %.3f s jauh lebih pendek dari video %.3f s (VO terpotong?)" % (adur, vdur))
 
 print("durasi wadah: %s s" % d.get("format", {}).get("duration"))
 
