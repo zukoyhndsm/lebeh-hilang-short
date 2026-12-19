@@ -26,6 +26,7 @@ Actions -> **Render Lebah 2K** -> **Run workflow**:
 | `mode` | `probe` = uji 8 frame/blok (ukur kecepatan) · `full` = render penuh 2029 frame |
 | `blocks` | jumlah job paralel (maks 8, default 8) |
 | `payload_url` | URL zip sumber (default sudah terisi) |
+| `artifact_run_id` | ID run lama kalau potongan bloknya mau dipakai ulang (render dilewati). Kosong = render run ini sendiri |
 | `import_source` | commit sumber ke repo (sekali saja) |
 
 Urutan pakai:
@@ -41,6 +42,15 @@ Urutan pakai:
 - Artifact potongan disimpan 1 hari, hasil akhir 3 hari.
 - Repo publik: runner gratis. Tetap jalankan sesedikit mungkin.
 
+## Pakai potongan dari run yang sudah sukses (tanpa render ulang)
+
+Kalau run sebelumnya sudah selesai render semua blok tapi job `finish` gagal, potongan itu masih
+tersimpan ±24 jam dan bisa dipakai ulang:
+
+1. Ambil ID run-nya (Actions -> run itu -> URL memuat `/actions/runs/<ID>`).
+2. Run workflow lagi dengan `artifact_run_id = <ID>` (mis. `50426663757`), `mode=full`.
+   Job `render` dilewati, job `finish` mengunduh potongan dari run tersebut, lalu gabung + mux VO.
+
 ## Riwayat perbaikan
 
 - **19 Des 2026 (run #1 dan #2 gagal).** Semua blok gagal di langkah `Render blok`:
@@ -50,7 +60,15 @@ Urutan pakai:
   Perbaikan: `SCALE=1.3333333333333333` (= 2560/1920) -> output tepat 1440x2560; ditambah langkah
   `Cek skala` (gagal dalam detik, bukan menit) dan pesan error tiap blok disimpan ke
   `measure_<blok>.json` + `RESULT.md` (job `finish` juga selalu menulis laporan).
-- Langkah `Susun daftar concat` sekarang gagal dengan pesan jelas kalau potongan blok tidak lengkap.
+- **19 Des 2026 (run #3: 8 blok render sukses, job penggabung gagal).** Semua 8 blok selesai
+  (rata-rata 9,36 s/frame; 6,31-13,23 s/frame per blok), tapi job `finish` gagal di langkah
+  `Susun daftar concat`: ia mencari `blocks/block_*.mp4`, sedangkan `upload-artifact` menyimpannya
+  sebagai `blocks/out/block_*.mp4` -> `CNT=0` lalu `exit 1`. Perbaikan: daftar potongan dicari
+  dengan `find blocks -name 'block_*.mp4'` (cocok untuk kedua tata letak), plus input
+  `artifact_run_id` untuk memakai ulang potongan dari run sebelumnya.
+- `scripts/pull-payload.sh` sekarang menolak hasil unduhan yang bukan zip (host kadang menjawab
+  halaman HTML) dan mencoba ulang sampai 6 kali sebelum menyerah.
+- Langkah `Susun daftar concat` gagal dengan pesan jelas kalau potongan blok tidak lengkap.
 
 ## Lisensi
 

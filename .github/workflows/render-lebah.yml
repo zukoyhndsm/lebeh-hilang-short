@@ -15,6 +15,13 @@ run-name: "Lebah ${{ inputs.mode }} | ${{ inputs.blocks }} blok"
 #   sedangkan Remotion wajib bilangan bulat saat menggabung frame jadi video.
 #   Perbaikan: SCALE = 1.3333333333333333 (= 2560/1920) -> 1080x1920 jadi 1440x2560 (bulat).
 #   Ditambah langkah "Cek skala" supaya kesalahan begini ketahuan dalam detik, bukan menit.
+#
+# CATATAN PERBAIKAN 2 (19 Des 2026, setelah run #3: 8 blok render sukses, job penggabung gagal):
+#   Job penggabung mencari potongan di blocks/block_*.mp4, padahal upload-artifact menyimpannya
+#   sebagai blocks/out/block_*.mp4. Efeknya CNT=0 dan job gagal walau semua blok sudah jadi.
+#   Perbaikan: daftar potongan dicari dengan `find blocks -name 'block_*.mp4'` (cocok untuk
+#   kedua tata letak), plus input `artifact_run_id` supaya potongan dari run yang sudah sukses
+#   bisa dipakai ulang tanpa render ulang.
 on:
   workflow_dispatch:
     inputs:
@@ -39,6 +46,11 @@ on:
         type: string
         required: true
         default: "https://filebin.net/lebehpipeline/repo-payload-v3.zip"
+      artifact_run_id:
+        description: "ID run yang potongan bloknya mau dipakai (mis. 50426663757). Isi ini = render dilewati. Kosong = run ini sendiri."
+        type: string
+        required: false
+        default: ""
       import_source:
         description: "Ikut commit sumber ke repo (sekali saja, bikin repo lengkap)"
         type: boolean
@@ -50,6 +62,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 env:
   PAYLOAD_SHA: 54bf45043d6fe81ba5923b74f18cb4be71ff1b7af395e18a3d9c316ef8f16b82
@@ -87,6 +100,7 @@ jobs:
   render:
     name: Blok ${{ matrix.block }} (${{ matrix.from }}-${{ matrix.to }})
     needs: plan
+    if: inputs.artifact_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
@@ -172,19 +186,22 @@ jobs:
           pattern: block-*
           path: blocks
           merge-multiple: true
+          run-id: ${{ inputs.artifact_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Susun daftar concat (urut nomor blok)
         run: |
           set -uo pipefail
           mkdir -p blocks
           ls -la blocks || true
-          CNT=$(ls blocks/block_*.mp4 2>/dev/null | wc -l | tr -d ' ')
+          find blocks -name 'block_*.mp4' -type f | sort -t_ -k2 -n > found.txt
+          CNT=$(wc -l < found.txt | tr -d ' ')
           echo "potongan mp4 terunggah: $CNT dari ${{ inputs.blocks }} blok"
           echo "### Potongan terunggah: $CNT dari ${{ inputs.blocks }} blok" >> "$GITHUB_STEP_SUMMARY"
           if [ "$CNT" -lt 1 ]; then
             echo "::error::tidak ada potongan blok yang terunggah (render blok gagal; lihat tabel di RESULT.md)"
             exit 1
           fi
-          for f in $(ls blocks/block_*.mp4 | sort -t_ -k2 -n); do echo "file '$f'"; done > list.txt
+          while IFS= read -r f; do echo "file '$f'"; done < found.txt > list.txt
           cat list.txt
           if [ "$CNT" -lt "${{ inputs.blocks }}" ]; then
             echo "::error::potongan tidak lengkap ($CNT dari ${{ inputs.blocks }} blok) - render penuh tidak dijalankan"
