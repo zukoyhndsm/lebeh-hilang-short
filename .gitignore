@@ -1,0 +1,10 @@
+node_modules/
+.remotion/
+out/
+blocks/
+list.txt
+voice/
+verify.txt
+filebin.json
+*.zip
+*.mp4
