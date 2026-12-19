@@ -46,7 +46,7 @@ env:
   PAYLOAD_SHA: 54bf45043d6fe81ba5923b74f18cb4be71ff1b7af395e18a3d9c316ef8f16b82
   COMP: LebahShort
   TOTAL_FRAMES: "2029"
-  SCALE: "1.3333"
+  SCALE: "1.3333333333333333"
   GL: swangle
   CONC: "3"
 
